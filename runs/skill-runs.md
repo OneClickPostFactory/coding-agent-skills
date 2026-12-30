@@ -400,3 +400,16 @@ Validation evidence: Passed pack validation, complete npm test, maintainer-loop 
 - Follow-up under the owner closeout directive corrected the stale portal state,
   scanner coverage and disposable Git fixture. See docs/release/customer-acceptance.md.
   No registry or directory publication is inferred from validation.
+
+
+## benchmark-corrections-20261230
+
+- Run ID: `benchmark-corrections-20261230`
+- Timestamp: 2026-12-30
+- Command used: isolated owner-directed implementation and extracted distribution acceptance
+- Permissions granted: bounded scanner and onboarding corrections, tests, protected release process
+- Files changed: shared static-source helper, six existing static audit implementations, package metadata, onboarding, tests and release evidence
+- Validation commands: `node scripts/validate-pack.mjs .`; `node scripts/test-pack.mjs`; `node scripts/validate-maintainer-loop.mjs .`; evidence bundle verification/report; `node --test`; JSON parsing; `git diff --check`; offline npm dry run, pack and isolated installation; each installed plugin runner three times against the synthetic benchmark
+- Validation result: 97 pack assertions, 12 built-in tests, six extracted distribution tests included; 40/40 predefined benchmark assertions, 24 identical-per-skill reports and 81 unchanged file hashes; no target commands
+- Commit/tag/push status: candidate prepared for protected upstream PR; no registry or directory publication claimed
+- Next state: exact upstream checks and publisher review, followed by fresh native ChatGPT acceptance. See docs/release/benchmark-0.2.22.md.

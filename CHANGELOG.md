@@ -4,6 +4,20 @@ All notable changes follow [Semantic Versioning](docs/versioning/README.md).
 
 ## [Unreleased]
 
+### 0.2.22 candidate
+
+- Collect package identity, verified declared entry, bounded test/CI filenames
+  and local Git change categories in generic repository mapping.
+- Ignore lexical route decoys, recognise direct FastAPI decorators, report
+  unresolved dynamic path registrations, and compare literal API signatures
+  with parsed JSON OpenAPI paths and simple clients.
+- Report directly attached configuration fallback hints without claiming
+  required or optional runtime values; identify named Alembic drop targets
+  and plain SQL updates with no WHERE token.
+- Include migration script keys in deployment preflight and avoid inferring
+  Docker from JavaScript imports.
+- Use plain-language onboarding focused on checking code before AI edits it.
+
 ### 0.2.21 candidate
 
 - Trace route registrations by source offset to separate repeated declarations from overlapping heuristics.
