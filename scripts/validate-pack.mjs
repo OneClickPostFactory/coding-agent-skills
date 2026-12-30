@@ -701,8 +701,8 @@ if (packageJson) {
   if (packageJson.name !== "coding-agent-skills") {
     failures.push("package.json has unexpected package name");
   }
-  if (packageJson.version !== "0.2.21") {
-    failures.push("package.json version must be 0.2.21 for public package validation");
+  if (packageJson.version !== "0.2.22") {
+    failures.push("package.json version must be 0.2.22 for public package validation");
   }
   if (packageJson.type !== "module") failures.push("package.json must preserve ESM mode");
   if (packageJson.private !== false) {

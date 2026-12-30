@@ -36,11 +36,17 @@ GitHub Release from npm publication.
 
 ## Current Recommended Milestone
 
-Validate the 0.2.21 candidate against both distributions before any publication.
-The October portal record is historical. OpenAI received 0.2.20 on 16 December
-and approved it on 17 December 2026. The publisher dashboard confirmed public listing on 30 December.
-Installed host execution and approval of any subsequent archive remain separate gates. Preserve the original
-submission and verify its identity before acting. See [acceptance evidence](docs/release/customer-acceptance.md).
+Upstream PR #4 integrated 0.2.21 at `ae25ab3e0f1f9dcece482e9435911de35a735a69`.
+Owner-directed benchmark corrections and plain-language onboarding form the 0.2.22
+candidate. Local synthetic benchmark: 40/40 criteria on an identical fixture
+(previous candidate 27/40); 24 repeat executions, 81 file hashes unchanged.
+This does not establish general recall, performance advantage, or native host
+provisioning. The 0.2.20 listing was public on 30 December; preserve installed
+customers and the pending 0.2.21 publisher draft. Require the normal upstream CI
+matrix, exact archive identity, publisher validation/review/publication and
+fresh native execution before claiming release acceptance. npm publication is a
+separate gate. See [benchmark correction evidence](docs/release/benchmark-0.2.22.md).
+
 
 ## Allowed Next Actions
 

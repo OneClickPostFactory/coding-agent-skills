@@ -78,6 +78,7 @@ const GENERIC_SAFE_READ_PATHS = [
   "schemas",
   "scripts",
   "tests",
+  ".github/workflows",
   "package.json",
   "tsconfig.json",
   "vite.config.ts",
@@ -193,6 +194,44 @@ function genericPackageManagers(projectRoot) {
     .map(([, manager]) => manager);
 }
 
+// Generic metadata only, within approved conventional paths. No traversal of
+// dependencies, secret-bearing paths, links, or arbitrary manifest targets.
+function genericProjectEvidence(projectRoot) {
+  const evidence = { packageName: null, entryPoint: null, tests: [], workflows: [], warnings: [] };
+  const approvedSource = candidate => typeof candidate === "string" &&
+    /^(?:[\w.-]+\/)*[\w.-]+\.(?:[cm]?[jt]s|[jt]sx)$/i.test(candidate) &&
+    !candidate.split("/").some(part => /^(?:\.|node_modules$|dist$|build$|coverage$|out$|secrets?$|credentials?$|tokens?$|private$)/i.test(part)) &&
+    GENERIC_SAFE_READ_PATHS.some(prefix => candidate.startsWith(prefix + "/")) &&
+    describeApprovedPath(projectRoot, candidate).type === "file";
+  if (describeApprovedPath(projectRoot, "package.json").type === "file") {
+    try {
+      const result = readSafeJsonFile(path.join(projectRoot, "package.json"));
+      if (!result.value) evidence.warnings.push("package metadata not available; bounded safe JSON inspection");
+      else {
+        if (typeof result.value.name === "string" && /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]{0,213}$/i.test(result.value.name)) evidence.packageName = result.value.name;
+        const candidate = typeof result.value.main === "string" ? result.value.main.replace(/^\.\//, "") : null;
+        if (approvedSource(candidate)) evidence.entryPoint = candidate;
+        else if (candidate) evidence.warnings.push("declared main entry not verified within generic approved source paths");
+      }
+    } catch { evidence.warnings.push("package metadata could not be read"); }
+  }
+  for (const [directory, key, pattern] of [
+    ["tests", "tests", /(?:\.test|\.spec)\.(?:[cm]?[jt]s|[jt]sx)$|^test_[a-z0-9_]+\.py$/i],
+    [".github/workflows", "workflows", /^[a-z0-9_.-]+\.ya?ml$/i],
+  ]) {
+    if (describeApprovedPath(projectRoot, directory).type !== "directory") continue;
+    try {
+      const entries = fs.readdirSync(path.join(projectRoot, directory), { withFileTypes: true }).sort((a,b) => a.name.localeCompare(b.name));
+      const candidates = entries.filter(entry => entry.isFile() && !entry.isSymbolicLink() &&
+        pattern.test(entry.name) && /^[a-z0-9_.-]+$/i.test(entry.name) &&
+        !/(?:secret|credential|token|private)/i.test(entry.name));
+      if (candidates.length > 100) evidence.warnings.push(`${directory} inventory capped at 100 files`);
+      evidence[key] = candidates.slice(0, 100).map(entry => directory + "/" + entry.name);
+    } catch { evidence.warnings.push(`could not inventory ${directory}`); }
+  }
+  return evidence;
+}
+
 function gitSummary(projectRoot) {
   const summary = {
     isGitRepo: null,
@@ -202,6 +241,7 @@ function gitSummary(projectRoot) {
     head: null,
     remoteNames: null,
     hasUncommittedChanges: null,
+    changeCounts: null,
     warnings: [],
   };
   const runGit = (...args) => spawnSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args], {
@@ -218,11 +258,21 @@ function gitSummary(projectRoot) {
   }
   summary.isGitRepo = true;
   summary.root = root.stdout.trim();
-  const status = runGit("status", "--short", "--branch");
+  const status = runGit("status", "--porcelain=v1", "--branch", "--untracked-files=all");
   if (status.status === 0) {
     const lines = status.stdout.split(/\r?\n/).filter(Boolean);
     summary.branchState = lines[0] ?? null;
     summary.hasUncommittedChanges = lines.length > 1;
+    summary.changeCounts = { staged: 0, unstaged: 0, untracked: 0, conflicts: 0 };
+    for (const line of lines.slice(1)) {
+      const xy = line.slice(0, 2);
+      if (xy === "??") summary.changeCounts.untracked++;
+      else if (/^(?:DD|AU|UD|UA|DU|AA|UU)$/.test(xy)) summary.changeCounts.conflicts++;
+      else if (xy !== "!!") {
+        if (xy[0] !== " ") summary.changeCounts.staged++;
+        if (xy[1] !== " ") summary.changeCounts.unstaged++;
+      }
+    }
     if (summary.hasUncommittedChanges) summary.warnings.push("working tree has local changes; filenames omitted");
     if (/\[(?:ahead|behind|gone|diverged)[^\]]*\]/i.test(summary.branchState ?? "")) {
       summary.warnings.push("branch state indicates remote divergence; revalidate after update");
@@ -248,8 +298,8 @@ function gitIdentityStatus(git) {
 }
 
 function gitIdentityDetails(git) {
-  const { isGitRepo, root, branchState, branch, head, remoteNames, hasUncommittedChanges } = git;
-  return { git: { isGitRepo, root, branchState, branch, head, remoteNames, hasUncommittedChanges } };
+  const { isGitRepo, root, branchState, branch, head, remoteNames, hasUncommittedChanges, changeCounts } = git;
+  return { git: { isGitRepo, root, branchState, branch, head, remoteNames, hasUncommittedChanges, changeCounts } };
 }
 
 function loadRepoMapAdapters(loaded) {
@@ -304,6 +354,7 @@ export function buildAdapterRepoMapReport(projectRootInput, options = {}) {
     if (loaded.codes.length === 1 && loaded.codes[0] === "missing-project-declaration") {
       const projectRoot = fs.realpathSync(path.resolve(projectRootInput));
       const git = gitSummary(projectRoot);
+      const projectEvidence = genericProjectEvidence(projectRoot);
       return {
         ok: true,
         status: gitIdentityStatus(git),
@@ -338,10 +389,12 @@ export function buildAdapterRepoMapReport(projectRootInput, options = {}) {
         ],
         packageManagers: unique(genericPackageManagers(projectRoot)),
         git,
-        details: gitIdentityDetails(git),
+        details: { ...gitIdentityDetails(git), projectEvidence },
+        projectEvidence,
         notVerified: gitIdentityStatus(git) === "partial" ? ["complete local Git identity and working-tree state"] : [],
         warnings: unique([
           ...git.warnings,
+          ...projectEvidence.warnings,
           "adapterPresent: false",
           "mode: generic-safe-discovery",
           "reduced confidence; adapter-provided project intent is unavailable",
@@ -519,6 +572,15 @@ export function renderAdapterRepoMapReport(report) {
     ...report.rootMarkers.map(
       (marker) => `- Root marker: ${marker.kind} ${marker.path}`,
     ),
+    "",
+    "## Project Evidence",
+    ...(report.projectEvidence ? [
+      ...(report.projectEvidence.packageName ? [`- package.json declares package ${report.projectEvidence.packageName}`] : []),
+      ...(report.projectEvidence.entryPoint ? [`- package.json main entry exists: ${report.projectEvidence.entryPoint}`] : []),
+      ...report.projectEvidence.tests.map(file => `- test file: ${file}`),
+      ...report.projectEvidence.workflows.map(file => `- CI workflow: ${file}`),
+    ] : []),
+    ...(report.git.changeCounts ? [`- Local Git entries: staged ${report.git.changeCounts.staged}, unstaged ${report.git.changeCounts.unstaged}, untracked ${report.git.changeCounts.untracked}, conflicted ${report.git.changeCounts.conflicts}; filenames omitted`] : []),
     "",
     "## Documentation Precedence",
     ...(report.documentationPrecedence.length

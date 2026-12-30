@@ -81,7 +81,7 @@ const DEPLOYMENT_TERMS = [
   ["cloudflare", /\b(?:cloudflare|wrangler|pages_build_output_dir|compatibility_date)\b/i],
   ["vercel", /\b(?:vercel|buildCommand|outputDirectory|rewrites|redirects)\b/i],
   ["netlify", /\b(?:netlify|publish\s*=|functions\s*=|\[\[redirects\]\])\b/i],
-  ["docker", /\b(?:FROM\s+\S+|docker-compose|services:|image:)\b/im],
+  ["docker", /\b(?:docker(?:-compose)?|Dockerfile)\b/i],
   ["fly", /\b(?:app\s*=|primary_region|fly\.io)\b/i],
   ["railway", /\b(?:railway|startCommand|buildCommand)\b/i],
   ["render", /\b(?:render|services:|envVars:)\b/i],
@@ -404,7 +404,7 @@ function detectPackageScriptKeys(relativePath, text) {
     if (!scripts || typeof scripts !== "object") return [];
     return Object.entries(scripts)
       .filter(([key, value]) =>
-        /\b(?:deploy|release|publish|preview|wrangler|vercel|netlify|fly|railway|render|firebase|sst|docker)\b/i.test(
+        /\b(?:deploy|release|publish|preview|migrate|migration|wrangler|vercel|netlify|fly|railway|render|firebase|sst|docker)\b/i.test(
           `${key} ${value}`,
         ),
       )
@@ -416,7 +416,10 @@ function detectPackageScriptKeys(relativePath, text) {
 
 function detectPlatformIndicators(relativePath, text) {
   const indicators = [];
+  if (/(?:^|\/)(?:Dockerfile(?:\.[\w-]+)?|(?:docker-)?compose\.ya?ml)$/i.test(relativePath))
+    indicators.push({ path: relativePath, platform: "docker" });
   for (const [platform, pattern] of DEPLOYMENT_TERMS) {
+    if (platform === "docker" && indicators.some(record => record.platform === "docker")) continue;
     if (pattern.test(text)) indicators.push({ path: relativePath, platform });
   }
   return indicators;

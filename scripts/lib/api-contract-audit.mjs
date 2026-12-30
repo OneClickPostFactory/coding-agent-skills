@@ -1,3 +1,4 @@
+import { isJsSource, sourceMasks, staticHandlerRegistrations } from "./static-source.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -40,6 +41,7 @@ const TEXT_EXTENSIONS = new Set([
   ".jsx",
   ".md",
   ".mjs",
+  ".py",
   ".mts",
   ".ts",
   ".tsx",
@@ -379,34 +381,43 @@ function detectEndpoints(relativePath, text) {
   const findings = [];
   const route = routeFromApiFile(relativePath);
   if (route) {
-    const methodMatches = [...text.matchAll(/\bexport\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)\b/g)];
+    const methodMatches = [...sourceMasks(text).code.matchAll(/\bexport\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)\b/g)];
     const methods = methodMatches.length ? methodMatches.map((match) => match[1]) : ["UNKNOWN"];
     for (const method of methods) {
       findings.push({ path: relativePath, method, route, source: "file-route" });
     }
   }
 
-  const methodPattern = /\b(?:app|router|server|api)\.(get|post|put|patch|delete|options|head)\s*\(\s*["'`]([^"'`]+)["'`]/gi;
-  for (const match of text.matchAll(methodPattern)) {
-    findings.push({
-      path: relativePath,
-      method: match[1].toUpperCase(),
-      route: match[2],
-      source: "handler-declaration",
-    });
+  if (isJsSource(relativePath) || /\.py$/i.test(relativePath)) {
+    for (const record of staticHandlerRegistrations(relativePath, text).records) {
+      if (record.route) findings.push({ path: relativePath, method: record.method, route: record.route,
+        source: "handler-declaration", offset: record.offset });
+    }
   }
-
-  const openApiPattern = /^\s*["']?(\/[A-Za-z0-9_/{:[\].-]+)["']?\s*:\s*(?:\{)?\s*$/gm;
-  for (const match of text.matchAll(openApiPattern)) {
-    const near = text.slice(match.index, match.index + 320);
-    const method = HTTP_METHODS.find((candidate) => new RegExp(`\\b${candidate.toLowerCase()}\\s*:`, "i").test(near));
-    if (method) {
-      findings.push({
-        path: relativePath,
-        method,
-        route: match[1],
-        source: "contract-path",
-      });
+  // JSON OpenAPI/Swagger path items: parse data only, never load references.
+  if (/\.json$/i.test(relativePath)) {
+    try {
+      const parsed = JSON.parse(text);
+      if ((typeof parsed.openapi === "string" || typeof parsed.swagger === "string") && parsed.paths && typeof parsed.paths === "object") {
+        for (const [route, item] of Object.entries(parsed.paths)) {
+          if (!route.startsWith("/") || !item || typeof item !== "object") continue;
+          for (const method of HTTP_METHODS) if (Object.hasOwn(item, method.toLowerCase()))
+            findings.push({ path: relativePath, method, route, source: "contract-path" });
+        }
+      }
+    } catch { /* malformed JSON is not verified contract evidence */ }
+  } else if (/\.ya?ml$/i.test(relativePath)) {
+    // Only conventional, indentation-aligned path/method entries; no YAML execution or ref resolution.
+    let currentRoute = null, pathIndent = 0;
+    for (const line of text.split(/\r?\n/)) {
+      const pathMatch = /^(\s*)["']?(\/[^\s"']*)["']?\s*:\s*(?:#.*)?$/.exec(line);
+      if (pathMatch) { currentRoute = pathMatch[2]; pathIndent = pathMatch[1].length; continue; }
+      if (!line.trim() || /^\s*#/.test(line)) continue;
+      const indent = line.match(/^\s*/)[0].length;
+      if (indent <= pathIndent) currentRoute = null;
+      const m = /^\s*(get|post|put|patch|delete|options|head)\s*:/i.exec(line);
+      if (currentRoute && indent === pathIndent + 2 && m)
+        findings.push({ path: relativePath, method: m[1].toUpperCase(), route: currentRoute, source: "contract-path" });
     }
   }
 
@@ -415,22 +426,22 @@ function detectEndpoints(relativePath, text) {
 
 function detectClientCalls(relativePath, text) {
   const calls = [];
-  const fetchPattern = /\bfetch\s*\(\s*["'`]([^"'`]+)["'`]/g;
-  for (const match of text.matchAll(fetchPattern)) {
-    if (match[1].startsWith("/api/") || /^https?:\/\//.test(match[1])) {
-      calls.push({ path: relativePath, target: redactSensitiveText(match[1]), source: "fetch" });
-    }
+  if (!isJsSource(relativePath)) return calls;
+  const { comments, code } = sourceMasks(text);
+  const eligible = target => (target.startsWith("/") || /^https?:\/\//.test(target)) && !/\$\{|\\/.test(target);
+  const fetchPattern = /\bfetch\s*\(\s*(["'`])([^"'`\r\n]+)\1\s*(?=[,)])/g;
+  for (const match of comments.matchAll(fetchPattern)) {
+    if (code[match.index] !== "f" || !eligible(match[2])) continue;
+    const tail = comments.slice(match.index + match[0].length, match.index + match[0].length + 512);
+    // Direct first literal method property only; computed options/spreads are unresolved.
+    const explicit = /^,\s*\{\s*["']?method["']?\s*:\s*["'](GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)["']/i.exec(tail);
+    const method = explicit ? explicit[1].toUpperCase() : /^\)/.test(tail) ? "GET" : "UNKNOWN";
+    calls.push({ path: relativePath, method, target: redactSensitiveText(match[2]), source: "fetch", offset: match.index });
   }
-  const axiosPattern = /\baxios\.(get|post|put|patch|delete)\s*\(\s*["'`]([^"'`]+)["'`]/gi;
-  for (const match of text.matchAll(axiosPattern)) {
-    if (match[2].startsWith("/api/") || /^https?:\/\//.test(match[2])) {
-      calls.push({
-        path: relativePath,
-        method: match[1].toUpperCase(),
-        target: redactSensitiveText(match[2]),
-        source: "axios",
-      });
-    }
+  const axiosPattern = /\baxios\.(get|post|put|patch|delete|options|head)\s*\(\s*["'`]([^"'`]+)["'`]/gi;
+  for (const match of comments.matchAll(axiosPattern)) {
+    if (code[match.index] !== match[0][0] || !eligible(match[2])) continue;
+    calls.push({ path: relativePath, method: match[1].toUpperCase(), target: redactSensitiveText(match[2]), source: "axios", offset: match.index });
   }
   return calls;
 }
@@ -441,6 +452,7 @@ function scanContracts(projectRoot, files) {
   const clientCalls = [];
   const schemaFiles = [];
   const warnings = [];
+  const gaps = [];
 
   for (const relative of files) {
     let text = "";
@@ -455,6 +467,12 @@ function scanContracts(projectRoot, files) {
     if (contractReasons.length) {
       contractFiles.push({ path: relative, reasons: [...new Set(contractReasons)].sort() });
     }
+    if (isJsSource(relative) || /\.py$/i.test(relative)) {
+      const handlers = staticHandlerRegistrations(relative, text);
+      if (!handlers.supported) gaps.push({ path: relative, reason: "unsupported Python route syntax (only direct FastAPI imports)" });
+      for (const record of handlers.records.filter(record => record.route === null))
+        gaps.push({ path: relative, reason: `${record.method} unresolved dynamic path at offset ${record.offset}` });
+    }
     endpointDeclarations.push(...detectEndpoints(relative, text));
     clientCalls.push(...detectClientCalls(relative, text));
     const schemaReasons = detectSchemaFiles(relative, text);
@@ -468,7 +486,18 @@ function scanContracts(projectRoot, files) {
       `${right.path}:${right.route ?? right.target ?? ""}`,
     );
 
+  const server = endpointDeclarations.filter(record => record.source !== "contract-path" && record.method !== "UNKNOWN");
+  const contract = endpointDeclarations.filter(record => record.source === "contract-path");
+  const key = record => `${record.method} ${record.route}`;
+  const unmatched = (a, b, type) => [...new Set(a.map(key))].filter(value => !b.some(record => key(record) === value))
+    .sort().map(value => ({type, signature: value}));
+  const contractGaps = contract.length ? [
+    ...unmatched(contract, server, "contract-only static match; no matching server declaration found"),
+    ...unmatched(server, contract, "server-only static match; absent from discovered contract paths"),
+  ] : [];
   return {
+    gaps,
+    contractGaps,
     contractFiles: contractFiles.sort(sortByPath),
     endpointDeclarations: endpointDeclarations.sort(sortByPath),
     clientCalls: clientCalls.sort(sortByPath),
@@ -533,7 +562,7 @@ export function buildApiContractAuditReport(projectRootInput, options = {}) {
   const collected = collectFiles(projectRoot, scope.scopePaths, scope.ignoredPaths);
   const scanned = scanContracts(projectRoot, collected.files);
   return {
-    status: staticScanStatus(collected, scanned),
+    status: scanned.gaps.length ? "partial" : staticScanStatus(collected, scanned),
     coreVersion: PILOT_VERSION,
     projectRoot,
     adapter: context,
@@ -545,7 +574,8 @@ export function buildApiContractAuditReport(projectRootInput, options = {}) {
     endpointDeclarations: scanned.endpointDeclarations,
     clientCalls: scanned.clientCalls,
     schemaFiles: scanned.schemaFiles,
-    skipped: collected.skipped,
+    contractGaps: scanned.contractGaps,
+    skipped: [...collected.skipped, ...scanned.gaps],
     warnings: [
       ...git.warnings,
       ...scanned.warnings,
@@ -613,6 +643,10 @@ export function renderApiContractAuditReport(report) {
       report.clientCalls,
       (record) => `- ${record.method ?? "UNKNOWN"} ${record.target} in ${record.path} (${record.source})`,
     ),
+    "",
+    "## Static Contract Comparison",
+    ...renderRecords(report.contractGaps ?? [], record => `- ${record.signature}: ${record.type}`),
+    "- Literal signatures only; mounts, aliases, referenced paths and runtime conformance are not verified.",
     "",
     "## Schema And Type Files",
     ...renderRecords(

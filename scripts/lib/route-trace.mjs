@@ -1,3 +1,4 @@
+import { sourceMasks, staticHandlerRegistrations } from "./static-source.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -355,7 +356,11 @@ function routeFileFinding(relativePath) {
 }
 
 function inferRoutePatterns(relativePath, source) {
-  const findings = [];
+  const handler = staticHandlerRegistrations(relativePath, source);
+  const findings = handler.records.filter(record => record.route !== null).map(record => ({
+    ...record, file: relativePath, confidence: "inferred-route-pattern",
+  }));
+  if (/\.py$/i.test(relativePath)) return { findings, unresolved: handler.records.filter(record => record.route === null), supported: handler.supported };
   const patterns = [
     {
       kind: "react-router-route-declaration",
@@ -368,32 +373,16 @@ function inferRoutePatterns(relativePath, source) {
       method: null,
     },
     {
-      kind: "express-style-route-registration",
-      regex: /\b(?:app|router|server)\.(get|post|put|patch|delete|all)\s*\(\s*["'`]([^"'`]+)["'`]/g,
-      methodIndex: 1,
-      routeIndex: 2,
-    },
-    {
-      kind: "fastify-route-registration",
-      regex: /\bfastify\.(get|post|put|patch|delete|all)\s*\(\s*["'`]([^"'`]+)["'`]/g,
-      methodIndex: 1,
-      routeIndex: 2,
-    },
-    {
-      kind: "hono-route-registration",
-      regex: /\bhono\.(get|post|put|patch|delete|all)\s*\(\s*["'`]([^"'`]+)["'`]/g,
-      methodIndex: 1,
-      routeIndex: 2,
-    },
-    {
       kind: "object-route-registration",
       regex: /\burl\s*:\s*["'`]([^"'`]+)["'`]/g,
       method: null,
     },
   ];
 
+  const { comments, code } = sourceMasks(source);
   for (const pattern of patterns) {
-    for (const match of source.matchAll(pattern.regex)) {
+    for (const match of comments.matchAll(pattern.regex)) {
+      if (code[match.index] !== match[0][0]) continue;
       const route = match[pattern.routeIndex ?? 1];
       if (!route || !route.startsWith("/")) continue;
       findings.push({
@@ -407,7 +396,7 @@ function inferRoutePatterns(relativePath, source) {
     }
   }
 
-  return findings;
+  return { findings, unresolved: handler.records.filter(record => record.route === null), supported: true };
 }
 
 function collectFiles(projectRoot, scopePaths, ignoredPaths, options = {}) {
@@ -476,12 +465,12 @@ function collectFiles(projectRoot, scopePaths, ignoredPaths, options = {}) {
 
     const extension = path.extname(relativePath);
     const basename = path.basename(relativePath);
-    if (/^\.(py|go|rb|php|java|rs)$/i.test(extension)) {
+    if (/^\.(go|rb|php|java|rs)$/i.test(extension)) {
       addSkip(relativePath, "unsupported route language");
       return;
     }
     const isRouteConfig = CONFIG_FILENAMES.has(basename);
-    if (!ROUTE_EXTENSIONS.has(extension) && !isRouteConfig && basename !== "package.json") {
+    if (!ROUTE_EXTENSIONS.has(extension) && extension !== ".py" && !isRouteConfig && basename !== "package.json") {
       return;
     }
     files.push(relativePath);
@@ -513,6 +502,7 @@ function collectFiles(projectRoot, scopePaths, ignoredPaths, options = {}) {
 function scanFiles(projectRoot, files) {
   const verifiedRouteFiles = [];
   const inferredRoutePatterns = [];
+  const unresolvedRoutes = [];
   const skipped = [];
 
   for (const relativePath of files) {
@@ -520,13 +510,16 @@ function scanFiles(projectRoot, files) {
     if (routeFile) verifiedRouteFiles.push(routeFile);
 
     const basename = path.basename(relativePath);
-    if (!ROUTE_EXTENSIONS.has(path.extname(relativePath)) && !CONFIG_FILENAMES.has(basename)) {
+    if (!ROUTE_EXTENSIONS.has(path.extname(relativePath)) && !/\.py$/i.test(relativePath) && !CONFIG_FILENAMES.has(basename)) {
       continue;
     }
 
     try {
       const source = fs.readFileSync(path.join(projectRoot, relativePath), "utf8");
-      inferredRoutePatterns.push(...inferRoutePatterns(relativePath, source));
+      const result = inferRoutePatterns(relativePath, source);
+      inferredRoutePatterns.push(...result.findings);
+      unresolvedRoutes.push(...result.unresolved.map(record => ({ file: relativePath, method: record.method, offset: record.offset })));
+      if (!result.supported) skipped.push({ path: relativePath, reason: "unsupported Python route syntax (only direct FastAPI imports)" });
     } catch {
       skipped.push({
         path: relativePath,
@@ -544,6 +537,7 @@ function scanFiles(projectRoot, files) {
       inferredRoutePatterns,
       (record) => `${record.file}:${record.offset}:${record.method ?? ""}:${record.route}`,
     ).sort((a, b) => `${a.route}:${a.file}`.localeCompare(`${b.route}:${b.file}`)),
+    unresolvedRoutes,
     skipped,
   };
 }
@@ -646,7 +640,7 @@ export function buildRouteTraceReport(projectRootInput, options = {}) {
 
   return {
     ok: true,
-    status: staticScanStatus(collected, scanned),
+    status: scanned.unresolvedRoutes.length || scanned.skipped.length ? "partial" : staticScanStatus(collected, scanned),
     coreVersion: PILOT_VERSION,
     projectRoot,
     adapter: context.present
@@ -673,6 +667,7 @@ export function buildRouteTraceReport(projectRootInput, options = {}) {
     scannedFiles: collected.files,
     verifiedRouteFiles: scanned.verifiedRouteFiles,
     inferredRoutePatterns: scanned.inferredRoutePatterns,
+    unresolvedRoutes: scanned.unresolvedRoutes,
     skipped: uniqueBy([...collected.skipped, ...scanned.skipped], (record) => `${record.path}:${record.reason}`),
     notVerified: NOT_VERIFIED,
     refusedBehavior: REFUSED_BEHAVIOR,
@@ -758,6 +753,12 @@ export function renderRouteTraceReport(report) {
       report.inferredRoutePatterns,
       (record) =>
         `- ${record.method ? `${record.method} ` : ""}${record.route} (${record.kind}) in ${record.file} at offset ${record.offset}`,
+    ),
+    "",
+    ...listRecords(
+      "Unresolved Route Registrations",
+      report.unresolvedRoutes ?? [],
+      record => `- ${record.method} unresolved dynamic path in ${record.file} at offset ${record.offset}; no runtime resolution`,
     ),
     "",
     ...listRecords(

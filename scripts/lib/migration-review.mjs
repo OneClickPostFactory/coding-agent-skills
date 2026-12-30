@@ -1,3 +1,4 @@
+import { sourceMasks } from "./static-source.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -418,14 +419,29 @@ function detectRiskIndicators(relativePath, text) {
   const indicators = [];
   if (alembicRevision.test(relativePath)) {
     let phase = "unknown";
-    const lines = text.split(/\r?\n/);
+    const { comments, code } = sourceMasks(text, "python");
+    const lines = comments.split(/\r?\n/);
+    const codeLines = code.split(/\r?\n/);
     for (const [index, line] of lines.entries()) {
-      const fn = /^def\s+(\w+)\s*\(/.exec(line);
+      const fn = /^def\s+(\w+)\s*\(/.exec(codeLines[index]);
       if (fn) phase = ["upgrade", "downgrade"].includes(fn[1]) ? fn[1] : "unknown";
-      const operation = /^\s*op\.drop_(column|table)\s*\(/.exec(line);
-      if (operation) indicators.push({
-        path: relativePath, type: "drop-" + operation[1], phase, line: index + 1,
-      });
+      const operation = /^\s*op\.drop_(column|table)\s*\(/.exec(codeLines[index]);
+      if (operation) {
+        const args = /^\s*(["'])([A-Za-z_][A-Za-z0-9_.]*)\1\s*(?:,\s*(["'])([A-Za-z_][A-Za-z0-9_.]*)\3)?/.exec(line.slice(operation[0].length));
+        const table = args?.[2], column = operation[1] === "column" ? args?.[4] : undefined;
+        indicators.push({ path: relativePath, type: "drop-" + operation[1], phase, line: index + 1,
+          ...(table ? { table } : {}), ...(column ? { column } : {}) });
+      }
+    }
+  }
+  // Split plain SQL by semicolons outside quoted strings/comments. A missing WHERE
+  // token is a static indicator, not proof of affected rows or execution.
+  if (/\.sql$/i.test(relativePath)) {
+    const { code } = sourceMasks(text, "sql");
+    for (const statement of code.split(";")) {
+      const update = /^\s*UPDATE\s+([A-Za-z_][A-Za-z0-9_.]*)\s+SET\b/i.exec(statement);
+      if (update && !/\bWHERE\b/i.test(statement))
+        indicators.push({ path: relativePath, type: "update-without-where", table: update[1] });
     }
   }
   const checks = [
@@ -440,7 +456,7 @@ function detectRiskIndicators(relativePath, text) {
   ];
   for (const [type, pattern] of checks) {
     if (type === "truncate-table" && !/\.sql$/i.test(relativePath) && !/\bTRUNCATE\s+TABLE\s+/i.test(text)) continue;
-    if (pattern.test(text)) indicators.push({ path: relativePath, type });
+    if (pattern.test(/\.sql$/i.test(relativePath) ? sourceMasks(text, "sql").comments : text)) indicators.push({ path: relativePath, type });
   }
   return indicators;
 }
@@ -636,7 +652,7 @@ export function renderMigrationReviewReport(report) {
     ),
     "",
     "## Risk Indicators",
-    ...renderRecords(report.riskIndicators, (record) => `- ${record.path}: ${record.type}${record.line ? ` (${record.phase}, line ${record.line})` : ""}`),
+    ...renderRecords(report.riskIndicators, (record) => `- ${record.path}: ${record.type}${record.line ? ` (${record.phase}, line ${record.line})` : ""}${record.table ? ` table ${record.table}` : ""}${record.column ? ` column ${record.column}` : ""}`),
     "",
     "## Skipped",
   ];

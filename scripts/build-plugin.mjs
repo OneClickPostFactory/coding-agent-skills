@@ -6,6 +6,16 @@ import { deflateRawSync } from "node:zlib";
 
 export const PLUGIN_SKILLS = ["repo-map", "route-trace", "env-audit", "secret-audit",
   "api-contract-audit", "migration-review", "github-handoff", "deployment-preflight"];
+const ONBOARDING = {
+  "repo-map": ["Understand my code", "Before you edit my code, show me how the repository fits together."],
+  "route-trace": ["Find app routes", "Show me the routes my app declares and which paths cannot be resolved."],
+  "env-audit": ["Check settings", "Show me the configuration names my code references, without reading values."],
+  "secret-audit": ["Check for exposed credentials", "Flag possible exposed credentials without displaying matched values."],
+  "api-contract-audit": ["Compare API files", "Compare the API declarations, client calls and specification files."],
+  "migration-review": ["Review database changes", "Show me potentially destructive database changes before I run migrations."],
+  "github-handoff": ["Check what changed", "Show me what has changed locally and what still needs checking before I merge."],
+  "deployment-preflight": ["Check before deploying", "Check deployment-related files and tell me what still needs verifying."],
+};
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 
@@ -72,7 +82,10 @@ export function buildPlugin(outputDirectory = path.join(root, "dist")) {
     const entry = `\n\n## Packaged execution\n\nRead [the bundled runner guide](references/runner.md) before inspecting the project.\nRun this skill's deterministic audit with the packaged runner. Its static output\nis the starting evidence; preserve this skill's narrower scope and reporting rules.\n`;
     files.set(name, Buffer.from(source.slice(0, frontmatterEnd) + entry + source.slice(frontmatterEnd)));
     const yamlPath = `skills/${skill}/agents/openai.yaml`;
-    const yaml = files.get(yamlPath).toString().replace(/default_prompt: .*/, `default_prompt: "Use $${skill} to inspect my named repository and report evidence and limitations."`);
+    const [label, prompt] = ONBOARDING[skill];
+    const yaml = files.get(yamlPath).toString()
+      .replace(/display_name: .*/, `display_name: ${JSON.stringify(label)}`)
+      .replace(/default_prompt: .*/, `default_prompt: ${JSON.stringify(`Use $${skill}. ${prompt}`)}`);
     files.set(yamlPath, Buffer.from(yaml));
   }
   const manifest = JSON.parse(files.get("plugin.json"));

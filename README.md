@@ -1,11 +1,17 @@
 # Coding Agent Skills
 
-Shared, versioned workflows for evidence-driven coding agents.
+**Check your code before AI changes it.**
 
-[Open Coding Agent Skills in ChatGPT](https://chatgpt.com/plugins/plugins_6ace441e8acc819180f97de4e6600421)
-for the eight read-only workflows. Select an accessible checkout and try
-“Map this repository and show the files you used as evidence.” Check the
-installed version before relying on a fix described in the changelog.
+Ever asked AI to fix one thing and had something else break?
+Coding Agent Skills helps ChatGPT inspect a repository before it edits anything,
+showing evidence, potential risks and what still needs checking. The eight
+packaged audits are read-only, not a guarantee that a change is safe.
+
+[Open Coding Agent Skills in ChatGPT](https://chatgpt.com/plugins/plugins_6ace441e8acc819180f97de4e6600421).
+Choose an accessible local checkout and try “Before you edit my code, show me
+how it works and what needs checking.” Ask for API, configuration or database
+checks before deploying, or a Git handoff before merging. The installed plugin
+needs Node.js 20+ and Git for local Git evidence. Check the installed version.
 
 ## First use
 

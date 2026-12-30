@@ -375,16 +375,11 @@ function walkPath(projectRoot, absolute, ignoredPaths, files, skipped) {
   files.push(relative);
 }
 
-function classifyReference(text, index, sourceKind) {
+function classifyReference(text, match, sourceKind) {
   if (sourceKind === "sample") return "sample";
-  const window = text.slice(Math.max(0, index - 80), index + 120).toLowerCase();
-  if (/\b(required|must|throw|missing|requiredenv)\b|!\s*(?:[;),\]}]|$)/.test(window)) {
-    return "required";
-  }
-  if (/\b(optional|fallback|default)\b|\?\?|(?:\|\|)/.test(window)) {
-    return "optional";
-  }
-  return "inferred";
+  // A directly attached fallback is an observed syntactic hint, not proof of optionality.
+  // Neighbouring variables/defaults, docs and non-null assertions prove neither requirement nor optionality.
+  return /^\s*(?:\?\?|\|\|)/.test(text.slice(match.index + match[0].length)) ? "fallback-reference" : "inferred";
 }
 
 function addReference(map, name, record) {
@@ -449,7 +444,7 @@ function scanEnvReferences(projectRoot, files) {
         addReference(variables, match[1], {
           path: relative,
           source: pattern.source,
-          classification: classifyReference(text, match.index ?? 0, sourceKind),
+          classification: classifyReference(text, match, sourceKind),
         });
       }
     }
@@ -541,6 +536,7 @@ export function buildEnvAuditReport(projectRootInput, options = {}) {
     warnings: [
       ...git.warnings,
       ...scanned.warnings,
+      "variable names and directly attached fallback hints do not establish required/optional runtime configuration",
       ...(context.enabled ? ["env-audit used adapter-declared safe read paths only"] : []),
       ...(context.present ? [] : ["no project adapter declaration found; env-audit used generic bounded static scan"]),
     ],
