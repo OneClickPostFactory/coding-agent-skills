@@ -74,14 +74,14 @@ function secretBearingPath(relativePath) {
 }
 
 function runGit(projectRoot, args) {
-  const result = spawnSync("git", args, {
+  const result = spawnSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args], {
     cwd: projectRoot,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
   return {
     ok: result.status === 0,
-    stdout: result.stdout.trim(),
+    stdout: result.stdout?.trim() ?? "",
   };
 }
 
@@ -138,8 +138,9 @@ function gitSummary(projectRoot) {
     head: null,
     headShort: null,
     headSubject: null,
-    tagsAtHead: [],
-    remoteNames: [],
+    tagsAtHead: null,
+    remoteNames: null,
+    hasUncommittedChanges: null,
     changedFiles: [],
     changeSummary: summarizeChanges([]),
     warnings: [],
@@ -161,6 +162,7 @@ function gitSummary(projectRoot) {
     summary.branchState = lines[0] ?? null;
     summary.changedFiles = lines.slice(1).map(parseStatusEntry);
     summary.changeSummary = summarizeChanges(summary.changedFiles);
+    summary.hasUncommittedChanges = summary.changedFiles.length > 0;
     if (summary.changedFiles.length) summary.warnings.push("working tree has local changes");
     if (summary.changeSummary.redacted) {
       summary.warnings.push("one or more changed paths were redacted because they look secret-bearing");
@@ -170,23 +172,27 @@ function gitSummary(projectRoot) {
     }
   }
 
-  const branch = runGit(projectRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  let branch = runGit(projectRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  if (!branch.ok) branch = runGit(projectRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
   if (branch.ok) summary.branch = branch.stdout;
+  else summary.warnings.push("git branch unavailable");
 
   const head = runGit(projectRoot, ["rev-parse", "HEAD"]);
   if (head.ok) {
     summary.head = head.stdout;
     summary.headShort = head.stdout.slice(0, 12);
-  }
+  } else summary.warnings.push("git HEAD unavailable");
 
   const subject = runGit(projectRoot, ["log", "-1", "--format=%s"]);
   if (subject.ok) summary.headSubject = subject.stdout;
 
   const tags = runGit(projectRoot, ["tag", "--points-at", "HEAD"]);
   if (tags.ok) summary.tagsAtHead = tags.stdout ? tags.stdout.split(/\r?\n/).filter(Boolean).sort() : [];
+  else summary.warnings.push("git tags at HEAD unavailable");
 
   const remotes = runGit(projectRoot, ["remote"]);
   if (remotes.ok) summary.remoteNames = remotes.stdout ? remotes.stdout.split(/\r?\n/).filter(Boolean).sort() : [];
+  else summary.warnings.push("git remote names unavailable");
 
   return summary;
 }
@@ -341,9 +347,17 @@ export function buildGithubHandoffReport(projectRootInput, options = {}) {
     requiredEvidence: base.requiredEvidence,
   };
 
+  const complete = Boolean(git.head && git.branch && git.branchState && git.hasUncommittedChanges !== null &&
+    git.tagsAtHead !== null && git.remoteNames !== null);
+  const { isGitRepo, root, branchState, branch, head, tagsAtHead, remoteNames, hasUncommittedChanges } = git;
   return {
     ...base,
-    status: "complete",
+    status: complete ? "complete" : "partial",
+    details: {
+      git: { isGitRepo, root, branchState, branch, head, tagsAtHead, remoteNames, hasUncommittedChanges },
+      changeSummary: hasUncommittedChanges === null ? null : git.changeSummary,
+    },
+    notVerified: complete ? NOT_VERIFIED : [...NOT_VERIFIED, "complete local Git identity, tags, remotes and working-tree state"],
     ignoredPaths: evidence.ignoredPaths,
     requiredEvidence: evidence.requiredEvidence,
     changedFiles: git.changedFiles,
@@ -357,7 +371,7 @@ export function buildGithubHandoffReport(projectRootInput, options = {}) {
 }
 
 function listOrNone(items) {
-  return items.length ? items.join(", ") : "none";
+  return items === null ? "not verified" : items.length ? items.join(", ") : "none";
 }
 
 function renderChangeSummary(summary) {
@@ -393,8 +407,8 @@ export function renderGithubHandoffReport(report) {
     "",
     "## Adapter Scope",
     `- Adapter present: ${report.adapter.present ? "yes" : "no"}`,
-    `- Github-handoff enabled: ${report.adapter.enabled ? "yes" : "no"}`,
-    `- Mode: ${report.adapter.mode ?? "unknown"}`,
+    `- Github-handoff enabled: ${!report.adapter.present ? "yes (generic scan)" : report.adapter.enabled ? "yes" : "no"}`,
+    `- Mode: ${!report.adapter.present ? "generic-static" : report.adapter.mode ?? "unknown"}`,
     "",
     "## Required Evidence",
     ...report.requiredEvidence.map((item) => `- ${item}`),

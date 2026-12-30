@@ -2,7 +2,41 @@
 
 Shared, versioned workflows for evidence-driven coding agents.
 
-The pilot pack contains:
+[Open Coding Agent Skills in ChatGPT](https://chatgpt.com/plugins/plugins_6ace441e8acc819180f97de4e6600421)
+for the eight read-only workflows. Select an accessible checkout and try
+“Map this repository and show the files you used as evidence.” Check the
+installed version before relying on a fix described in the changelog.
+
+## First use
+
+With Node.js 20+ and Git installed, run these commands from outside the target.
+Replace the example path with one explicit, accessible checkout.
+
+```sh
+npm install -g coding-agent-skills
+coding-agent-skills --help
+coding-agent-skills validate-pack
+coding-agent-skills repo-map "/path/to/checkout" --json
+coding-agent-skills audit "/path/to/checkout" --json
+```
+
+Read `status`, `skipped` and `notVerified` before interpreting findings. A
+successful process may return partial evidence. Compare the same command on the
+same checkout after a separately authorised correction. For example, use
+`env-audit` to trace variable names to source and documentation. Confirm missing
+documentation manually and rerun to verify that a reference was added.
+
+The eight commands in `audit` also run separately. The four remaining skills
+(`build-verify`, `git-preflight`, `runtime-truth`, `llm-drift-control`) are
+agent procedures. Give your agent the relevant `SKILL.md` and evidence template
+under `$(npm root -g)/coding-agent-skills/skills/<skill>/`. They have no CLI
+subcommand. Only build verification may run reviewed, authorised local checks.
+The package version and the shared skill contract version are independent.
+
+To upgrade use `npm install -g coding-agent-skills@latest` and validate again.
+To remove use `npm uninstall -g coding-agent-skills`.
+
+The versioned skill pack contains:
 
 - Shared evidence-pack contract.
 - `repo-map`: audit-only repository orientation.
@@ -32,6 +66,19 @@ Project-specific adapters will live in their owning repositories and may narrow,
 - Report skipped, failed, and unverifiable checks honestly.
 
 See [architecture](docs/architecture/README.md), [safety](docs/safety/README.md), and [authoring](docs/authoring/README.md).
+
+## OpenAI Plugins Directory package
+
+The directory distribution packages the eight deterministic read-only audits.
+Build it with `npm run plugin:build` and validate the extracted distribution with
+`npm run plugin:test`. It requires a local checkout and Node.js 20+, with Git for
+Git evidence. The installed plugin needs no npm install, external service or API key.
+It excludes the four broader instruction workflows from the npm pack.
+
+See [release and reviewer evidence](docs/release/plugin-v0.2.20.md) for reproducible
+checks, supported scope, known limits and actual publication state. The canonical
+source is `OneClickPostFactory/coding-agent-skills`; `AyobamiH/coding-agent-skills`
+is the contribution fork, not a second release authority.
 
 ## Completion Standard
 

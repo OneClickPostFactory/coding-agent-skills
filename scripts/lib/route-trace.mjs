@@ -7,7 +7,7 @@ import {
   ADAPTER_MANIFEST_FILENAME,
   readSafeJsonFile,
 } from "./adapter-discovery.mjs";
-import { PILOT_VERSION, redactSensitiveText } from "./pack-rules.mjs";
+import { staticScanStatus, PILOT_VERSION, redactSensitiveText } from "./pack-rules.mjs";
 import {
   readProjectAdapterDeclaration,
   validateProjectAdapters,
@@ -137,14 +137,14 @@ function gitSummary(projectRoot) {
     warnings: [],
   };
 
-  const revParse = spawnSync("git", ["rev-parse", "--show-toplevel"], {
+  const revParse = spawnSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"], {
     cwd: projectRoot,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
   if (revParse.status === 0) summary.root = revParse.stdout.trim();
 
-  const status = spawnSync("git", ["status", "--short", "--branch"], {
+  const status = spawnSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--short", "--branch"], {
     cwd: projectRoot,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -381,13 +381,13 @@ function inferRoutePatterns(relativePath, source) {
     },
     {
       kind: "hono-route-registration",
-      regex: /\b(?:app|router|hono)\.(get|post|put|patch|delete|all)\s*\(\s*["'`]([^"'`]+)["'`]/g,
+      regex: /\bhono\.(get|post|put|patch|delete|all)\s*\(\s*["'`]([^"'`]+)["'`]/g,
       methodIndex: 1,
       routeIndex: 2,
     },
     {
       kind: "object-route-registration",
-      regex: /\b(?:url|path)\s*:\s*["'`]([^"'`]+)["'`]/g,
+      regex: /\burl\s*:\s*["'`]([^"'`]+)["'`]/g,
       method: null,
     },
   ];
@@ -401,6 +401,7 @@ function inferRoutePatterns(relativePath, source) {
         method: pattern.methodIndex ? match[pattern.methodIndex].toUpperCase() : null,
         file: relativePath,
         kind: pattern.kind,
+        offset: match.index,
         confidence: "inferred-route-pattern",
       });
     }
@@ -440,7 +441,9 @@ function collectFiles(projectRoot, scopePaths, ignoredPaths, options = {}) {
       return;
     }
 
-    const stat = fs.lstatSync(absolutePath);
+    let stat;
+    try { stat = fs.lstatSync(absolutePath); }
+    catch { addSkip(relativePath, "unreadable path"); return; }
     if (stat.isSymbolicLink()) {
       addSkip(relativePath, "symlink skipped");
       return;
@@ -450,7 +453,10 @@ function collectFiles(projectRoot, scopePaths, ignoredPaths, options = {}) {
         addSkip(relativePath, "maximum depth reached");
         return;
       }
-      for (const entry of fs.readdirSync(absolutePath, { withFileTypes: true })) {
+      let entries;
+      try { entries = fs.readdirSync(absolutePath, { withFileTypes: true }); }
+      catch { addSkip(relativePath, "unreadable directory"); return; }
+      for (const entry of entries) {
         visit(
           path.join(absolutePath, entry.name),
           toPosix(path.join(relativePath, entry.name)),
@@ -470,6 +476,10 @@ function collectFiles(projectRoot, scopePaths, ignoredPaths, options = {}) {
 
     const extension = path.extname(relativePath);
     const basename = path.basename(relativePath);
+    if (/^\.(py|go|rb|php|java|rs)$/i.test(extension)) {
+      addSkip(relativePath, "unsupported route language");
+      return;
+    }
     const isRouteConfig = CONFIG_FILENAMES.has(basename);
     if (!ROUTE_EXTENSIONS.has(extension) && !isRouteConfig && basename !== "package.json") {
       return;
@@ -532,7 +542,7 @@ function scanFiles(projectRoot, files) {
     ).sort((a, b) => `${a.route}:${a.file}`.localeCompare(`${b.route}:${b.file}`)),
     inferredRoutePatterns: uniqueBy(
       inferredRoutePatterns,
-      (record) => `${record.method ?? ""}:${record.route}:${record.file}:${record.kind}`,
+      (record) => `${record.file}:${record.offset}:${record.method ?? ""}:${record.route}`,
     ).sort((a, b) => `${a.route}:${a.file}`.localeCompare(`${b.route}:${b.file}`)),
     skipped,
   };
@@ -636,7 +646,7 @@ export function buildRouteTraceReport(projectRootInput, options = {}) {
 
   return {
     ok: true,
-    status: "complete",
+    status: staticScanStatus(collected, scanned),
     coreVersion: PILOT_VERSION,
     projectRoot,
     adapter: context.present
@@ -709,8 +719,8 @@ export function renderRouteTraceReport(report) {
     "",
     "## Adapter Scope",
     `- Adapter present: ${report.adapter.present ? "yes" : "no"}`,
-    `- Route-trace enabled: ${report.adapter.enabled ? "yes" : "no"}`,
-    `- Mode: ${report.adapter.mode}`,
+    `- Route-trace enabled: ${!report.adapter.present ? "yes (generic scan)" : report.adapter.enabled ? "yes" : "no"}`,
+    `- Mode: ${!report.adapter.present ? "generic-static" : report.adapter.mode}`,
   ];
 
   if (report.adapter.declarationPath) {
@@ -747,7 +757,7 @@ export function renderRouteTraceReport(report) {
       "Inferred Route Patterns",
       report.inferredRoutePatterns,
       (record) =>
-        `- ${record.method ? `${record.method} ` : ""}${record.route} (${record.kind}) in ${record.file}`,
+        `- ${record.method ? `${record.method} ` : ""}${record.route} (${record.kind}) in ${record.file} at offset ${record.offset}`,
     ),
     "",
     ...listRecords(

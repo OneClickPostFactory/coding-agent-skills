@@ -1,6 +1,6 @@
 {
   "name": "coding-agent-skills",
-  "version": "0.2.20",
+  "version": "0.2.21",
   "description": "Evidence-first, read-only coding-agent skills and project adapter tooling.",
   "type": "module",
   "private": false,
@@ -35,6 +35,7 @@
     "bin/",
     "scripts/",
     "skills/",
+    "plugin/",
     "schemas/",
     "contracts/",
     "docs/",
@@ -44,6 +45,8 @@
     "CHANGELOG.md",
     "CONTRIBUTING.md",
     "LICENSE",
+    "PRIVACY.md",
+    "TERMS.md",
     "README.md",
     "ROADMAP.md",
     "RUNBOOK.md",
@@ -56,7 +59,9 @@
   "scripts": {
     "validate": "node scripts/validate-pack.mjs .",
     "test": "node scripts/test-pack.mjs && node --test",
-    "pack:dry-run": "npm pack --dry-run"
+    "pack:dry-run": "npm pack --dry-run",
+    "plugin:build": "node scripts/build-plugin.mjs",
+    "plugin:test": "node --test tests/plugin-package.test.mjs"
   },
   "publishConfig": {
     "access": "public",

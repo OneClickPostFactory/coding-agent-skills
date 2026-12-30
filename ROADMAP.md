@@ -50,6 +50,8 @@ execution constraints remain unchanged.
 - `v0.2.19`: compatibility patch normalizing controlled legacy empty/unsafe statuses into
   the formal public CLI result schema.
 
+- `v0.2.20`: published npm scanner fixes and portable Git fixtures.
+
 The next milestone is recorded in [work-ledger.md](work-ledger.md). The
 [maintainer loop](RUNBOOK.md) may select and evidence that milestone, but it must stop
 before implementation until the relevant human approval is granted.

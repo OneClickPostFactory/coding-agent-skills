@@ -7,7 +7,7 @@ import {
   ADAPTER_MANIFEST_FILENAME,
   readSafeJsonFile,
 } from "./adapter-discovery.mjs";
-import { PILOT_VERSION } from "./pack-rules.mjs";
+import { staticScanStatus, PILOT_VERSION } from "./pack-rules.mjs";
 import {
   readProjectAdapterDeclaration,
   validateProjectAdapters,
@@ -162,13 +162,13 @@ function gitSummary(projectRoot) {
     hasUncommittedChanges: false,
     warnings: [],
   };
-  const revParse = spawnSync("git", ["rev-parse", "--show-toplevel"], {
+  const revParse = spawnSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"], {
     cwd: projectRoot,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
   if (revParse.status === 0) summary.root = revParse.stdout.trim();
-  const status = spawnSync("git", ["status", "--short", "--branch"], {
+  const status = spawnSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--short", "--branch"], {
     cwd: projectRoot,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -328,13 +328,26 @@ function walkPath(projectRoot, absolute, ignoredPaths, files, skipped) {
     skipped.push({ path: relative, reason: "secret-bearing path excluded" });
     return;
   }
-  const stat = fs.lstatSync(absolute);
+  let stat;
+  try {
+    stat = fs.lstatSync(absolute);
+  } catch {
+    skipped.push({ path: relative, reason: "unreadable path" });
+    return;
+  }
   if (stat.isSymbolicLink()) {
     skipped.push({ path: relative, reason: "symbolic link skipped" });
     return;
   }
   if (stat.isDirectory()) {
-    for (const entry of fs.readdirSync(absolute)) {
+    let entries;
+    try {
+      entries = fs.readdirSync(absolute);
+    } catch {
+      skipped.push({ path: relative, reason: "unreadable directory" });
+      return;
+    }
+    for (const entry of entries) {
       walkPath(projectRoot, path.join(absolute, entry), ignoredPaths, files, skipped);
     }
     return;
@@ -527,7 +540,7 @@ export function buildDeploymentPreflightReport(projectRootInput, options = {}) {
   const collected = collectFiles(projectRoot, scope.scopePaths, scope.ignoredPaths);
   const scanned = scanDeploymentPreflight(projectRoot, collected.files);
   return {
-    status: "complete",
+    status: staticScanStatus(collected, scanned),
     coreVersion: PILOT_VERSION,
     projectRoot,
     adapter: context,
@@ -574,8 +587,8 @@ export function renderDeploymentPreflightReport(report) {
     "",
     "## Adapter Scope",
     `- Adapter present: ${report.adapter.present ? "yes" : "no"}`,
-    `- Deployment-preflight enabled: ${report.adapter.enabled ? "yes" : "no"}`,
-    `- Mode: ${report.adapter.mode}`,
+    `- Deployment-preflight enabled: ${!report.adapter.present ? "yes (generic scan)" : report.adapter.enabled ? "yes" : "no"}`,
+    `- Mode: ${!report.adapter.present ? "generic-static" : report.adapter.mode}`,
     "",
     "## Scope Paths",
     ...(report.scopePaths.length ? report.scopePaths.map((item) => `- ${item}`) : ["- none"]),

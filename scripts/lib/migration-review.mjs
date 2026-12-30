@@ -7,7 +7,7 @@ import {
   ADAPTER_MANIFEST_FILENAME,
   readSafeJsonFile,
 } from "./adapter-discovery.mjs";
-import { PILOT_VERSION } from "./pack-rules.mjs";
+import { staticScanStatus, PILOT_VERSION } from "./pack-rules.mjs";
 import {
   readProjectAdapterDeclaration,
   validateProjectAdapters,
@@ -139,13 +139,13 @@ function gitSummary(projectRoot) {
     hasUncommittedChanges: false,
     warnings: [],
   };
-  const revParse = spawnSync("git", ["rev-parse", "--show-toplevel"], {
+  const revParse = spawnSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"], {
     cwd: projectRoot,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
   if (revParse.status === 0) summary.root = revParse.stdout.trim();
-  const status = spawnSync("git", ["status", "--short", "--branch"], {
+  const status = spawnSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--short", "--branch"], {
     cwd: projectRoot,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -261,10 +261,15 @@ function scopeFromAdapter(context) {
   };
 }
 
+// Limit Python reads to revision modules. Never import or run them.
+const alembicRevision = /(?:^|\/)alembic\/versions\/(?!__init__\.py$)[^/]+\.py$/i;
+
 function candidateFile(relativePath) {
   const normalized = toPosix(relativePath);
   const basename = path.posix.basename(normalized).toLowerCase();
   return (
+    basename === "alembic.ini" || basename === "models.py" ||
+    alembicRevision.test(normalized) ||
     TEXT_EXTENSIONS.has(path.extname(basename)) ||
     MIGRATION_CONFIG_BASENAMES.has(basename) ||
     /(?:^|\/)(?:migrations?|schema|db|database|prisma|drizzle|supabase)(?:\/|$)/i.test(normalized)
@@ -303,13 +308,26 @@ function walkPath(projectRoot, absolute, ignoredPaths, files, skipped) {
     skipped.push({ path: relative, reason: "secret-bearing path excluded" });
     return;
   }
-  const stat = fs.lstatSync(absolute);
+  let stat;
+  try {
+    stat = fs.lstatSync(absolute);
+  } catch {
+    skipped.push({ path: relative, reason: "unreadable path" });
+    return;
+  }
   if (stat.isSymbolicLink()) {
     skipped.push({ path: relative, reason: "symbolic link skipped" });
     return;
   }
   if (stat.isDirectory()) {
-    for (const entry of fs.readdirSync(absolute)) {
+    let entries;
+    try {
+      entries = fs.readdirSync(absolute);
+    } catch {
+      skipped.push({ path: relative, reason: "unreadable directory" });
+      return;
+    }
+    for (const entry of entries) {
       walkPath(projectRoot, path.join(absolute, entry), ignoredPaths, files, skipped);
     }
     return;
@@ -332,6 +350,9 @@ function detectMigrationFile(relativePath, text) {
   const lower = text.toLowerCase();
   const reasons = [];
   if (/(?:^|\/)migrations?(?:\/|$)/i.test(normalized)) reasons.push("migration-directory");
+  if (alembicRevision.test(normalized) && /^(?:revision(?:\s*:[^=\n]+)?\s*=|def\s+upgrade\s*\()/m.test(text)) {
+    reasons.push("alembic-revision");
+  }
   if (basename === "migration.sql") reasons.push("canonical-migration-sql");
   if (/^\d{8,}[_-]/.test(basename) || /^\d{4}[_-]\d{2}[_-]\d{2}/.test(basename)) {
     reasons.push("timestamped-migration-file");
@@ -349,6 +370,8 @@ function detectSchemaFile(relativePath, text) {
   const normalized = toPosix(relativePath);
   const basename = path.posix.basename(normalized).toLowerCase();
   const reasons = [];
+  if (basename === "models.py" && /from\s+sqlmodel\s+import/.test(text) &&
+      /^class\s+\w+\([^)]*\btable\s*=\s*True\b/m.test(text)) reasons.push("sqlmodel-table");
   if (basename === "schema.prisma") reasons.push("prisma-schema");
   if (/drizzle\/schema|db\/schema|database\/schema|schema\.[jt]sx?$/i.test(normalized)) {
     reasons.push("database-schema-path");
@@ -393,10 +416,22 @@ function detectPackageScriptKeys(relativePath, text) {
 
 function detectRiskIndicators(relativePath, text) {
   const indicators = [];
+  if (alembicRevision.test(relativePath)) {
+    let phase = "unknown";
+    const lines = text.split(/\r?\n/);
+    for (const [index, line] of lines.entries()) {
+      const fn = /^def\s+(\w+)\s*\(/.exec(line);
+      if (fn) phase = ["upgrade", "downgrade"].includes(fn[1]) ? fn[1] : "unknown";
+      const operation = /^\s*op\.drop_(column|table)\s*\(/.exec(line);
+      if (operation) indicators.push({
+        path: relativePath, type: "drop-" + operation[1], phase, line: index + 1,
+      });
+    }
+  }
   const checks = [
     ["drop-table", /\bDROP\s+TABLE\b/i],
     ["drop-column", /\bALTER\s+TABLE\b[\s\S]{0,240}\bDROP\s+(?:COLUMN\s+)?/i],
-    ["truncate-table", /\bTRUNCATE\s+(?:TABLE\s+)?/i],
+    ["truncate-table", /\bTRUNCATE\s+TABLE\s+|\bTRUNCATE\s+(?=[\w"`\[])/i],
     ["delete-without-where", /\bDELETE\s+FROM\b(?![\s\S]{0,160}\bWHERE\b)/i],
     ["rename-object", /\b(?:RENAME\s+(?:TABLE|COLUMN)|ALTER\s+TABLE\b[\s\S]{0,240}\bRENAME\b)/i],
     ["not-null-addition", /\bALTER\s+TABLE\b[\s\S]{0,240}\bSET\s+NOT\s+NULL\b/i],
@@ -404,6 +439,7 @@ function detectRiskIndicators(relativePath, text) {
     ["raw-data-update", /\bUPDATE\s+[A-Za-z0-9_.\"]+\s+SET\b/i],
   ];
   for (const [type, pattern] of checks) {
+    if (type === "truncate-table" && !/\.sql$/i.test(relativePath) && !/\bTRUNCATE\s+TABLE\s+/i.test(text)) continue;
     if (pattern.test(text)) indicators.push({ path: relativePath, type });
   }
   return indicators;
@@ -418,6 +454,11 @@ function scanMigrations(projectRoot, files) {
   const warnings = [];
 
   for (const relative of files) {
+    // Alembic configuration may contain a connection URL. Inventory the name only.
+    if (path.posix.basename(relative).toLowerCase() === "alembic.ini") {
+      configFiles.push({path: relative, reasons: ["alembic-config-filename"]});
+      continue;
+    }
     let text = "";
     try {
       text = fs.readFileSync(path.join(projectRoot, relative), "utf8");
@@ -513,7 +554,7 @@ export function buildMigrationReviewReport(projectRootInput, options = {}) {
   const collected = collectFiles(projectRoot, scope.scopePaths, scope.ignoredPaths);
   const scanned = scanMigrations(projectRoot, collected.files);
   return {
-    status: "complete",
+    status: staticScanStatus(collected, scanned),
     coreVersion: PILOT_VERSION,
     projectRoot,
     adapter: context,
@@ -560,8 +601,8 @@ export function renderMigrationReviewReport(report) {
     "",
     "## Adapter Scope",
     `- Adapter present: ${report.adapter.present ? "yes" : "no"}`,
-    `- Migration-review enabled: ${report.adapter.enabled ? "yes" : "no"}`,
-    `- Mode: ${report.adapter.mode}`,
+    `- Migration-review enabled: ${!report.adapter.present ? "yes (generic scan)" : report.adapter.enabled ? "yes" : "no"}`,
+    `- Mode: ${!report.adapter.present ? "generic-static" : report.adapter.mode}`,
     "",
     "## Scope Paths",
     ...(report.scopePaths.length ? report.scopePaths.map((item) => `- ${item}`) : ["- none"]),
@@ -595,7 +636,7 @@ export function renderMigrationReviewReport(report) {
     ),
     "",
     "## Risk Indicators",
-    ...renderRecords(report.riskIndicators, (record) => `- ${record.path}: ${record.type}`),
+    ...renderRecords(report.riskIndicators, (record) => `- ${record.path}: ${record.type}${record.line ? ` (${record.phase}, line ${record.line})` : ""}`),
     "",
     "## Skipped",
   ];

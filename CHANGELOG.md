@@ -4,6 +4,20 @@ All notable changes follow [Semantic Versioning](docs/versioning/README.md).
 
 ## [Unreleased]
 
+### 0.2.21 candidate
+
+- Trace route registrations by source offset to separate repeated declarations from overlapping heuristics.
+- Recognise conventional Alembic revision modules without importing Python.
+- Return partial evidence for scan gaps and malformed package scripts. Avoid optional Git index writes.
+- Clarify CLI and agent-only usage. Keep fixture maintenance outside snapshot comparisons.
+
+- Add a reproducible OpenAI Plugins Directory package for the eight read-only
+  audits, with the 0.2.20 runner, skill references, icons and per-file checksums.
+- Add extracted-package acceptance coverage and a Linux/macOS/Windows matrix on
+  Node.js 20, 22 and 24; preserve missing-input and no-mutation boundaries.
+- Reconcile npm publication evidence and the work ledger; distinguish package
+  construction, GitHub Release, directory submission, approval and publication.
+
 ## [0.2.20] - 2026-10-09
 
 - Keep disposable Git fixture commits independent of workstation signing preferences.

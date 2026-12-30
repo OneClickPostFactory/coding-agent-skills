@@ -7,7 +7,7 @@ import {
   ADAPTER_MANIFEST_FILENAME,
   readSafeJsonFile,
 } from "./adapter-discovery.mjs";
-import { PILOT_VERSION } from "./pack-rules.mjs";
+import { staticScanStatus, PILOT_VERSION } from "./pack-rules.mjs";
 import {
   readProjectAdapterDeclaration,
   validateProjectAdapters,
@@ -151,13 +151,13 @@ function gitSummary(projectRoot) {
     hasUncommittedChanges: false,
     warnings: [],
   };
-  const revParse = spawnSync("git", ["rev-parse", "--show-toplevel"], {
+  const revParse = spawnSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"], {
     cwd: projectRoot,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
   if (revParse.status === 0) summary.root = revParse.stdout.trim();
-  const status = spawnSync("git", ["status", "--short", "--branch"], {
+  const status = spawnSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--short", "--branch"], {
     cwd: projectRoot,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -418,7 +418,7 @@ export function buildSecretAuditReport(projectRootInput, options = {}) {
   const collected = collectFiles(projectRoot, scope.scopePaths, scope.ignoredPaths);
   const scanned = scanSecrets(projectRoot, collected.files);
   return {
-    status: "complete",
+    status: staticScanStatus(collected, scanned),
     coreVersion: PILOT_VERSION,
     projectRoot,
     adapter: context,
@@ -455,8 +455,8 @@ export function renderSecretAuditReport(report) {
     "",
     "## Adapter Scope",
     `- Adapter present: ${report.adapter.present ? "yes" : "no"}`,
-    `- Secret-audit enabled: ${report.adapter.enabled ? "yes" : "no"}`,
-    `- Mode: ${report.adapter.mode}`,
+    `- Secret-audit enabled: ${!report.adapter.present ? "yes (generic scan)" : report.adapter.enabled ? "yes" : "no"}`,
+    `- Mode: ${!report.adapter.present ? "generic-static" : report.adapter.mode}`,
     "",
     "## Scope Paths",
     ...(report.scopePaths.length ? report.scopePaths.map((item) => `- ${item}`) : ["- none"]),

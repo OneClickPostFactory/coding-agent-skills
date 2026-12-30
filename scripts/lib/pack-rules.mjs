@@ -765,3 +765,13 @@ export function redactSensitiveText(text) {
   }
   return redacted;
 }
+
+// Skipping policy exclusions is expected. Missing evidence within scope is different.
+export function staticScanStatus(collected, scanned) {
+  const gaps = [...collected.skipped, ...(scanned.skipped ?? [])];
+  return !collected.files.length ||
+    scanned.packageScriptKeys?.some(({ key }) => key === "unparseable-package-json") ||
+    gaps.some(({ reason }) => /unreadable|could not|limit|too large|depth|scope path|unsupported/.test(reason)) ||
+    scanned.warnings?.some(message => /could not|invalid|failed|malformed/i.test(message))
+    ? "partial" : "complete";
+}

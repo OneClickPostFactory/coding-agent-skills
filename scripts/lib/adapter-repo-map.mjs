@@ -195,39 +195,61 @@ function genericPackageManagers(projectRoot) {
 
 function gitSummary(projectRoot) {
   const summary = {
+    isGitRepo: null,
     root: null,
     branchState: null,
-    hasUncommittedChanges: false,
+    branch: null,
+    head: null,
+    remoteNames: null,
+    hasUncommittedChanges: null,
     warnings: [],
   };
-
-  const revParse = spawnSync("git", ["rev-parse", "--show-toplevel"], {
+  const runGit = (...args) => spawnSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args], {
     cwd: projectRoot,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, LC_ALL: "C" },
   });
-  if (revParse.status === 0) summary.root = revParse.stdout.trim();
-
-  const status = spawnSync("git", ["status", "--short", "--branch"], {
-    cwd: projectRoot,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  if (status.status !== 0) {
-    summary.warnings.push("git status unavailable");
+  const root = runGit("rev-parse", "--show-toplevel");
+  if (root.status !== 0) {
+    if (/not a git repository/i.test(root.stderr ?? "")) summary.isGitRepo = false;
+    summary.warnings.push(summary.isGitRepo === false ? "git repository not detected" : "git repository identity unavailable");
     return summary;
   }
-
-  const lines = status.stdout.split(/\r?\n/).filter(Boolean);
-  summary.branchState = lines[0] ?? null;
-  summary.hasUncommittedChanges = lines.length > 1;
-  if (summary.hasUncommittedChanges) {
-    summary.warnings.push("working tree has local changes; filenames omitted");
-  }
-  if (/\[(?:ahead|behind|gone|diverged)[^\]]*\]/i.test(summary.branchState ?? "")) {
-    summary.warnings.push("branch state indicates remote divergence; revalidate after update");
-  }
+  summary.isGitRepo = true;
+  summary.root = root.stdout.trim();
+  const status = runGit("status", "--short", "--branch");
+  if (status.status === 0) {
+    const lines = status.stdout.split(/\r?\n/).filter(Boolean);
+    summary.branchState = lines[0] ?? null;
+    summary.hasUncommittedChanges = lines.length > 1;
+    if (summary.hasUncommittedChanges) summary.warnings.push("working tree has local changes; filenames omitted");
+    if (/\[(?:ahead|behind|gone|diverged)[^\]]*\]/i.test(summary.branchState ?? "")) {
+      summary.warnings.push("branch state indicates remote divergence; revalidate after update");
+    }
+  } else summary.warnings.push("git status unavailable");
+  let branch = runGit("symbolic-ref", "--quiet", "--short", "HEAD");
+  if (branch.status !== 0) branch = runGit("rev-parse", "--abbrev-ref", "HEAD");
+  if (branch.status === 0) summary.branch = branch.stdout.trim();
+  else summary.warnings.push("git branch unavailable");
+  const head = runGit("rev-parse", "HEAD");
+  if (head.status === 0) summary.head = head.stdout.trim();
+  else summary.warnings.push("git HEAD unavailable");
+  const remotes = runGit("remote");
+  if (remotes.status === 0) summary.remoteNames = remotes.stdout.split(/\r?\n/).filter(Boolean).sort();
+  else summary.warnings.push("git remote names unavailable");
   return summary;
+}
+
+function gitIdentityStatus(git) {
+  return git.isGitRepo === false || (git.isGitRepo === true && git.branch && git.head &&
+    git.branchState && git.hasUncommittedChanges !== null && git.remoteNames !== null)
+    ? "complete" : "partial";
+}
+
+function gitIdentityDetails(git) {
+  const { isGitRepo, root, branchState, branch, head, remoteNames, hasUncommittedChanges } = git;
+  return { git: { isGitRepo, root, branchState, branch, head, remoteNames, hasUncommittedChanges } };
 }
 
 function loadRepoMapAdapters(loaded) {
@@ -284,7 +306,7 @@ export function buildAdapterRepoMapReport(projectRootInput, options = {}) {
       const git = gitSummary(projectRoot);
       return {
         ok: true,
-        status: "complete",
+        status: gitIdentityStatus(git),
         coreVersion: PILOT_VERSION,
         projectRoot,
         declarationPath: "not present",
@@ -316,6 +338,8 @@ export function buildAdapterRepoMapReport(projectRootInput, options = {}) {
         ],
         packageManagers: unique(genericPackageManagers(projectRoot)),
         git,
+        details: gitIdentityDetails(git),
+        notVerified: gitIdentityStatus(git) === "partial" ? ["complete local Git identity and working-tree state"] : [],
         warnings: unique([
           ...git.warnings,
           "adapterPresent: false",
@@ -402,7 +426,7 @@ export function buildAdapterRepoMapReport(projectRootInput, options = {}) {
 
   return {
     ok: true,
-    status: "complete",
+    status: gitIdentityStatus(git),
     coreVersion: PILOT_VERSION,
     projectRoot: loaded.projectRoot,
     declarationPath: loaded.declarationPath,
@@ -430,6 +454,8 @@ export function buildAdapterRepoMapReport(projectRootInput, options = {}) {
     requiredEvidence,
     packageManagers,
     git,
+    details: gitIdentityDetails(git),
+    notVerified: gitIdentityStatus(git) === "partial" ? ["complete local Git identity and working-tree state"] : [],
     warnings: unique([
       ...git.warnings,
       "adapter-aware repo-map is metadata-only and read-only",
@@ -481,7 +507,10 @@ export function renderAdapterRepoMapReport(report) {
     "## Git State",
     `- Git root: ${redactSensitiveText(report.git.root ?? "not detected")}`,
     `- Branch state: ${redactSensitiveText(report.git.branchState ?? "not detected")}`,
-    `- Local changes: ${report.git.hasUncommittedChanges ? "present; filenames omitted" : "not detected"}`,
+    `- Current branch: ${redactSensitiveText(report.git.branch ?? "not detected")}`,
+    `- HEAD: ${redactSensitiveText(report.git.head ?? "not detected")}`,
+    `- Remote names: ${redactSensitiveText(report.git.remoteNames === null ? "not verified" : report.git.remoteNames.join(", ") || "none")}`,
+    `- Local changes: ${report.git.hasUncommittedChanges === null ? "not verified" : report.git.hasUncommittedChanges ? "present; filenames omitted" : "none"}`,
     "",
     "## Adapter Bounds",
     `- Scope: ${report.scope}`,
